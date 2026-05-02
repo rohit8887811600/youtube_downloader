@@ -455,7 +455,7 @@
 </header>
 
 <section class="hero">
-  <div class="hero-tag">⚡ Powered by Cobalt Engine</div>
+  <div class="hero-tag">⚡ Powered by Cobalt Network</div>
   <h1>Download Any<br/><span class="red">YouTube Video</span></h1>
   <p>Paste a link → Choose quality → Download instantly. No login, no ads.</p>
 </section>
@@ -534,7 +534,7 @@
 </div>
 
 <footer>
-  VidPull uses Cobalt API for media extraction. For personal use only. Respect content creators.
+  VidPull uses Cobalt Network (community instances) for media extraction. For personal use only. Respect content creators.
 </footer>
 
 <script>
@@ -635,6 +635,42 @@
     document.getElementById('resultPanel').classList.add('show');
   }
 
+  // ── Cobalt community instances (tried in order until one works) ──
+  const COBALT_INSTANCES = [
+    'https://cobalt.api.timelessnesses.me',
+    'https://cobalt.orcas.gay',
+    'https://nyc1-dl.dc6jgk9raey.de',
+    'https://cobalt.floofy.dev',
+    'https://cobalt-api.asm1ar.org',
+    'https://api.cobalt.tools'   // official last (now requires JWT but worth trying)
+  ];
+
+  async function tryCobaltInstance(instanceUrl, body) {
+    const res = await fetch(instanceUrl + '/', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json'
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(12000)   // 12s timeout per instance
+    });
+
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+    const data = await res.json();
+
+    // If JWT auth error, treat as failure → try next instance
+    if (data.status === 'error') {
+      const code = data.error?.code || '';
+      if (code.includes('jwt') || code.includes('auth') || code.includes('token')) {
+        throw new Error('auth_required');
+      }
+      // Real content error (private video, etc.) — stop and show it
+      throw new Error('content:' + code);
+    }
+    return data;
+  }
+
   async function fetchVideo() {
     const url = document.getElementById('urlInput').value.trim();
     const btn = document.getElementById('fetchBtn');
@@ -647,53 +683,62 @@
     const videoId = getVideoId(url);
     hideError();
     hideResult();
-    showStatus('Contacting download server…');
     btn.disabled = true;
 
-    try {
-      const isAudio = currentMode === 'audio';
+    const isAudio = currentMode === 'audio';
+    const body = {
+      url: url,
+      videoQuality: isAudio ? '720' : currentQuality,
+      audioFormat: isAudio ? currentQuality : 'mp3',
+      filenameStyle: 'pretty',
+      downloadMode: isAudio ? 'audio' : 'auto'
+    };
 
-      const body = {
-        url: url,
-        videoQuality: isAudio ? '720' : currentQuality,
-        audioFormat: isAudio ? currentQuality : 'mp3',
-        filenameStyle: 'pretty',
-        downloadMode: isAudio ? 'audio' : 'auto'
-      };
+    let lastError = '';
+    for (let i = 0; i < COBALT_INSTANCES.length; i++) {
+      const instance = COBALT_INSTANCES[i];
+      showStatus(`Trying server ${i + 1} of ${COBALT_INSTANCES.length}…`);
 
-      const res = await fetch('https://api.cobalt.tools/', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'Accept': 'application/json'
-        },
-        body: JSON.stringify(body)
-      });
+      try {
+        const data = await tryCobaltInstance(instance, body);
+        hideStatus();
 
-      const data = await res.json();
+        if (data.status === 'redirect' || data.status === 'tunnel') {
+          renderResults(data.url, videoId || 'unknown', currentMode, currentQuality);
+        } else if (data.status === 'picker') {
+          renderResults(data.picker[0].url, videoId || 'unknown', currentMode, currentQuality);
+        } else {
+          showError('Unexpected response. Try a different quality or video.');
+        }
 
-      hideStatus();
+        btn.disabled = false;
+        return; // ✅ success — stop trying
 
-      if (data.status === 'error') {
-        showError(data.error?.code || 'Server error. Try a different video or quality.');
-        return;
+      } catch (err) {
+        const msg = err.message || '';
+        if (msg.startsWith('content:')) {
+          // Real video error, no point retrying other instances
+          hideStatus();
+          const code = msg.replace('content:', '');
+          showError(
+            code === 'content.video.unavailable' ? 'Video is unavailable or private.' :
+            code === 'content.video.age_restricted' ? 'Age-restricted video — cannot download.' :
+            code === 'content.video.live'  ? 'Live streams cannot be downloaded.' :
+            'Error: ' + code
+          );
+          btn.disabled = false;
+          return;
+        }
+        // auth / network error → try next instance
+        lastError = msg;
+        continue;
       }
-
-      if (data.status === 'redirect' || data.status === 'tunnel') {
-        renderResults(data.url, videoId || 'unknown', currentMode, currentQuality);
-      } else if (data.status === 'picker') {
-        // picker = multiple streams (rare for YouTube)
-        renderResults(data.picker[0].url, videoId || 'unknown', currentMode, currentQuality);
-      } else {
-        showError('Unexpected response. Please try again.');
-      }
-
-    } catch (err) {
-      hideStatus();
-      showError('Network error: ' + err.message + '. Make sure you are online.');
-    } finally {
-      btn.disabled = false;
     }
+
+    // All instances failed
+    hideStatus();
+    showError('All servers are busy or unavailable right now. Please try again in a minute.');
+    btn.disabled = false;
   }
 
   // Enter key support
